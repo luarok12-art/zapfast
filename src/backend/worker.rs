@@ -8173,9 +8173,18 @@ impl Worker {
                 let events = self.events.clone();
                 let waker = self.waker.clone();
                 tokio::task::spawn_blocking(move || {
+                    // A document's name often arrives without its extension
+                    // ("Report" for a PDF); the downloaded copy has one.
+                    let extension = attachment_extension(&source);
+                    let name = name_with_extension(&name, extension.as_deref());
                     let mut dialog = rfd::FileDialog::new()
                         .set_title("Save attachment")
                         .set_file_name(&name);
+                    if let Some(extension) = &extension {
+                        dialog = dialog
+                            .add_filter(extension.to_ascii_uppercase(), &[extension.as_str()])
+                            .add_filter("All files", &["*"]);
+                    }
                     if let Some(downloads) = directories::UserDirs::new()
                         .and_then(|dirs| dirs.download_dir().map(Path::to_path_buf))
                     {
@@ -8184,6 +8193,13 @@ impl Worker {
                     // Cancelling the dialog saves nothing and says nothing.
                     let Some(target) = dialog.save_file() else {
                         return;
+                    };
+                    // A name typed without any extension keeps the file's own.
+                    let target = match &extension {
+                        Some(extension) if target.extension().is_none() => {
+                            target.with_extension(extension)
+                        }
+                        _ => target,
                     };
                     let event = match copy_unless_same_file(&source, &target) {
                         Ok(()) => Event::Info(format!(
@@ -12840,6 +12856,31 @@ fn is_same_file(source: &Path, target: &Path) -> bool {
 
 /// Reserve each destination atomically, including when another save is racing
 /// us. Checking existence before fs::copy could still overwrite a user's file.
+/// The downloaded copy's extension, lowercase, when it is a plain one.
+fn attachment_extension(source: &Path) -> Option<String> {
+    let extension = source.extension()?.to_str()?;
+    (!extension.is_empty()
+        && extension != "bin"
+        && safe_extension(extension) == extension.to_ascii_lowercase())
+    .then(|| extension.to_ascii_lowercase())
+}
+
+/// `name` ending in `.extension`, adding it when the name lacks it.
+fn name_with_extension(name: &str, extension: Option<&str>) -> String {
+    let Some(extension) = extension else {
+        return name.to_owned();
+    };
+    let has_it = Path::new(name)
+        .extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|value| value.eq_ignore_ascii_case(extension));
+    if has_it {
+        name.to_owned()
+    } else {
+        format!("{}.{extension}", name.trim_end_matches(['.', ' ']))
+    }
+}
+
 fn save_album_copy(source: &Path, folder: &Path, name: &str) -> std::io::Result<PathBuf> {
     use std::io::ErrorKind;
     let name = Path::new(name)
@@ -16207,6 +16248,31 @@ mod tests {
         );
         assert_eq!(extension_for("audio/ogg; codecs=opus", None), "ogg");
         assert_eq!(extension_for("application/x-unknown", None), "x-unknown");
+    }
+
+    #[test]
+    fn save_as_names_keep_the_downloaded_extension() {
+        let pdf = attachment_extension(Path::new("cache/ABC-GUIA.pdf"));
+        assert_eq!(pdf.as_deref(), Some("pdf"));
+        assert_eq!(
+            name_with_extension("GUIA TISS TO IS - SAMUEL", pdf.as_deref()),
+            "GUIA TISS TO IS - SAMUEL.pdf"
+        );
+        assert_eq!(
+            name_with_extension("Report.PDF", pdf.as_deref()),
+            "Report.PDF"
+        );
+        assert_eq!(
+            name_with_extension("Report v2.1", pdf.as_deref()),
+            "Report v2.1.pdf"
+        );
+        assert_eq!(
+            name_with_extension("Report. ", pdf.as_deref()),
+            "Report.pdf"
+        );
+        assert_eq!(attachment_extension(Path::new("cache/ABC-file.bin")), None);
+        assert_eq!(attachment_extension(Path::new("cache/ABC-file")), None);
+        assert_eq!(name_with_extension("file", None), "file");
     }
 
     #[test]
