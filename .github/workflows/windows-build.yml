@@ -1,0 +1,31 @@
+name: Windows build
+
+# Builds this fork's zapfast.exe on a Windows runner, unsigned, and
+# attaches it to the run as a downloadable artifact.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      # rust-toolchain.toml pins the version; rustup installs it on first use.
+      - run: rustup show
+      - run: cargo build --locked --release
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist\zapfast | Out-Null
+          Copy-Item target\release\zapfast.exe, README.md, LICENSE, THIRD-PARTY-NOTICES.md, packaging\zapfast-portable.txt dist\zapfast\
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zapfast-windows-x64
+          path: dist/zapfast
+          if-no-files-found: error
